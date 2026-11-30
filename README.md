@@ -79,6 +79,16 @@ pythonw sticky_note.py
 
 老版本纯文本便签（无前缀）会被识别为未完成事项，不会丢失。
 
+## 白盒测试
+
+项目自带纯标准库测试套件（45 个用例，覆盖配置层/数据层/业务逻辑/边界）：
+
+```bat
+python -m unittest discover -s tests -v
+```
+
+无需安装 pytest，无需启动 GUI。测试范围与结果见 `tests/TEST_REPORT.md`。
+
 ## 目录结构
 
 ```
@@ -87,6 +97,7 @@ sticky_note.py          主程序（唯一源码）
 config.example.json     示例配置（复制到 config.json 生效）
 .gitignore              排除个人数据与缓存
 README.md               本说明
+tests/                  白盒测试套件 + 测试报告
 notes/                  运行时数据（首次启动自动创建，不入库）
 ```
 

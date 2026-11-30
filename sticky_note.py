@@ -137,7 +137,31 @@ def load_config():
                     pass
             else:
                 cfg[section][key] = raw
+    _sanitize_config(cfg)
     return cfg
+
+
+def _sanitize_config(cfg):
+    """钳制关键数值，避免非法配置导致除零/越界等异常"""
+    app, lay = cfg["app"], cfg["layout"]
+    for key, low, high in (("font_size", 6, 72), ("autosave_ms", 1000, 86400000),
+                           ("screen_keep_px", 0, 500)):
+        try:
+            app[key] = max(low, min(high, int(app[key])))
+        except (ValueError, TypeError):
+            app[key] = DEFAULT_CONFIG["app"][key]
+    for key, low, high in (("item_height", 12, 200), ("checkbox_width", 16, 200),
+                           ("done_keep", 1, 10000), ("drag_threshold", 1, 100),
+                           ("title_height", 20, 200), ("tool_height", 20, 200)):
+        try:
+            lay[key] = max(low, min(high, int(lay[key])))
+        except (ValueError, TypeError):
+            lay[key] = DEFAULT_CONFIG["layout"][key]
+    for key in ("window_width", "window_height", "square_size", "list_width"):
+        try:
+            lay[key] = max(40, int(lay[key]))
+        except (ValueError, TypeError):
+            lay[key] = DEFAULT_CONFIG["layout"][key]
 
 
 CFG = load_config()
@@ -319,17 +343,17 @@ _sig(user32.CallWindowProcW, [WNDPROC, HWND, wintypes.UINT, WPARAM, LPARAM], LRE
 # 2. Win32 常量
 # ----------------------------------------------------------------------------
 WS_POPUP, WS_VISIBLE, WS_CHILD, WS_CLIPCHILDREN = 0x80000000, 0x10000000, 0x40000000, 0x02000000
-WS_VSCROLL, WS_TABSTOP, WS_BORDER = 0x00200000, 0x00010000, 0x00800000
-ES_MULTILINE, ES_AUTOVSCROLL, ES_WANTRETURN, ES_AUTOHSCROLL = 0x0004, 0x0040, 0x4000, 0x0080
+WS_VSCROLL, WS_TABSTOP = 0x00200000, 0x00010000
+ES_AUTOHSCROLL = 0x0080
 BS_FLAT = 0x8000
 SS_LEFT = 0
 
 HWND_TOPMOST, HWND_NOTOPMOST = -1, -2
-SWP_NOSIZE, SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW = 0x0001, 0x0002, 0x0004, 0x0040
+SWP_NOSIZE, SWP_NOMOVE, SWP_NOZORDER = 0x0001, 0x0002, 0x0004
 SW_HIDE, SW_SHOW = 0, 5
 
 WM_CREATE, WM_DESTROY, WM_SIZE, WM_PAINT, WM_CLOSE = 0x0001, 0x0002, 0x0005, 0x000F, 0x0010
-WM_COMMAND, WM_TIMER, WM_LBUTTONDOWN, WM_NCLBUTTONDOWN = 0x0111, 0x0113, 0x0201, 0x00A1
+WM_COMMAND, WM_TIMER, WM_LBUTTONDOWN = 0x0111, 0x0113, 0x0201
 WM_MOUSEMOVE, WM_LBUTTONUP = 0x0200, 0x0202
 WM_SETFONT, WM_KEYDOWN, WM_KILLFOCUS = 0x0030, 0x0100, 0x0008
 WM_CHAR = 0x0102
@@ -341,23 +365,20 @@ EN_CHANGE, EN_KILLFOCUS = 0x0300, 0x0301
 LBN_SELCHANGE = 1
 BN_CLICKED = 0
 
-LB_ADDSTRING, LB_INSERTSTRING, LB_DELETESTRING, LB_RESETCONTENT = 0x0180, 0x0181, 0x0182, 0x0184
-LB_GETCOUNT, LB_GETCURSEL, LB_SETCURSEL, LB_GETTEXT = 0x018B, 0x0188, 0x018E, 0x0189
+LB_ADDSTRING, LB_RESETCONTENT = 0x0180, 0x0184
+LB_GETCURSEL, LB_SETCURSEL = 0x0188, 0x018E
 LBS_NOTIFY, LBS_OWNERDRAWFIXED, LBS_HASSTRINGS = 0x0001, 0x0010, 0x0040
-LB_ITEMFROMPOINT = 0x01B0
 WM_DRAWITEM, WM_MEASUREITEM = 0x002B, 0x002C
-ODT_LISTBOX, ODA_DRAWENTIRE, ODS_SELECTED = 2, 1, 1
 ITEM_H = LAYOUT["item_height"]
 CHECKBOX_W = LAYOUT["checkbox_width"]
 DONE_KEEP = LAYOUT["done_keep"]
 
 VK_RETURN, VK_ESCAPE = 0x0D, 0x1B
-HTCAPTION = 2
 SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN = 76, 77
 SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN = 78, 79
 DRAG_THRESHOLD = LAYOUT["drag_threshold"]   # 超过该位移才算拖动
-MB_YESNO, MB_ICONWARNING, MB_ICONQUESTION, MB_OK = 0x0004, 0x0030, 0x0020, 0x0000
-IDYES, IDOK = 6, 1
+MB_YESNO, MB_ICONWARNING, MB_OK = 0x0004, 0x0030, 0x0000
+IDYES = 6
 GWLP_WNDPROC = -4
 TRANSPARENT, OPAQUE = 1, 2
 DEFAULT_CHARSET, DEFAULT_QUALITY = 1, 1
@@ -404,7 +425,7 @@ SCREEN_KEEP = APP["screen_keep_px"]
 
 # 控件 ID
 IDC_BTN_TOGGLE, IDC_BTN_PIN, IDC_BTN_CLOSE = 1001, 1002, 1003
-IDC_LIST, IDC_EDIT, IDC_CHECKLIST, IDC_INPUT = 2001, 2002, 2003, 2004
+IDC_LIST, IDC_CHECKLIST, IDC_INPUT = 2001, 2003, 2004
 IDC_BTN_NEW, IDC_BTN_RENAME, IDC_BTN_DELETE = 3001, 3002, 3003
 IDC_TITLE, IDC_STATUS = 4001, 4002
 IDC_RENAME_EDIT = 5001
@@ -429,7 +450,7 @@ def note_path(name):
 
 def strip_ext(name):
     """去掉便签文件扩展名，得到显示名称"""
-    return name[:-len(NOTE_EXT)] if name and name.endswith(NOTE_EXT) else name
+    return name[:-len(NOTE_EXT)] if name and name.lower().endswith(NOTE_EXT.lower()) else name
 
 
 def natural_key(s):
@@ -439,8 +460,7 @@ def natural_key(s):
 def list_notes():
     ensure_dir()
     names = [f for f in os.listdir(NOTES_DIR)
-             if f.lower().endswith(NOTE_EXT) and f.lower() != STATE_FILENAME_LOW
-             and not f.startswith("_")]
+             if f.lower().endswith(NOTE_EXT.lower()) and f.lower() != STATE_FILENAME_LOW]
     return sorted(names, key=natural_key)
 
 
@@ -485,12 +505,13 @@ def serialize_items(items):
 
 def normalize_items(items):
     """已完成区只保留最近 DONE_KEEP 条：超出则移除最旧的（列表最靠前的已完成项）"""
-    done = [it for it in items if it["done"]]
-    if len(done) <= DONE_KEEP:
+    done_positions = [i for i, it in enumerate(items) if it["done"]]
+    if len(done_positions) <= DONE_KEEP:
         return items
-    keep_newest = done[-DONE_KEEP:]
-    keep_ids = {id(it) for it in keep_newest}
-    return [it for it in items if not it["done"] or id(it) in keep_ids]
+    # 用索引而非 id() 判断，item 被复制/重建时同样可靠
+    keep_positions = set(done_positions[-DONE_KEEP:])
+    return [it for i, it in enumerate(items)
+            if i not in done_positions or i in keep_positions]
 
 
 def load_state():
@@ -563,7 +584,7 @@ G = {
     "hbr_title": None, "hbr_tool": None,
     "hbr_paper": None, "hbr_list": None,
     "h_toggle": None, "h_pin": None, "h_close": None,
-    "h_list": None, "h_edit": None,      # h_edit 保留兼容，现为清单输入框
+    "h_list": None,
     "h_checklist": None, "h_input": None,
     "h_new": None, "h_rename": None, "h_delete": None,
     "h_title": None, "h_status": None,
@@ -616,6 +637,21 @@ def refresh_checklist():
     update_status()
 
 
+def _pending_insert_pos():
+    """未完成区的插入位置：第一个已完成项之前，无已完成项则末尾"""
+    for i, it in enumerate(G["items"]):
+        if it["done"]:
+            return i
+    return len(G["items"])
+
+
+def _commit_items():
+    """清单变更后统一处理：标脏 → 重绘 → 即刻保存"""
+    G["dirty"] = True
+    refresh_checklist()
+    save_current()
+
+
 def toggle_item(index):
     """切换某条目的勾选状态：勾选→移到下方，取消→移回未完成区"""
     if index < 0 or index >= len(G["items"]):
@@ -624,19 +660,10 @@ def toggle_item(index):
     item["done"] = not item["done"]
     G["items"].pop(index)
     if item["done"]:
-        # 勾选：移到列表最下方（最新完成）
-        G["items"].append(item)
+        G["items"].append(item)             # 勾选：移到最下方（最新完成）
     else:
-        # 取消：插到第一个已完成项之前（未完成区末尾）
-        pos = len(G["items"])
-        for i, it in enumerate(G["items"]):
-            if it["done"]:
-                pos = i
-                break
-        G["items"].insert(pos, item)
-    G["dirty"] = True
-    refresh_checklist()
-    save_current()
+        G["items"].insert(_pending_insert_pos(), item)   # 取消：回到未完成区
+    _commit_items()
 
 
 def delete_item(index):
@@ -645,9 +672,7 @@ def delete_item(index):
         return
     G["items"].pop(index)
     G["clicked_item_idx"] = -1
-    G["dirty"] = True
-    refresh_checklist()
-    save_current()
+    _commit_items()
 
 
 def add_item(text=None):
@@ -661,18 +686,10 @@ def add_item(text=None):
     text = text.strip()
     if not text:
         return
-    # 插到第一个已完成项之前
-    pos = len(G["items"])
-    for i, it in enumerate(G["items"]):
-        if it["done"]:
-            pos = i
-            break
-    G["items"].insert(pos, {"text": text, "done": False})
+    G["items"].insert(_pending_insert_pos(), {"text": text, "done": False})
     G["input_text"] = ""
     user32.SetWindowTextW(G["h_input"], "")
-    G["dirty"] = True
-    refresh_checklist()
-    save_current()
+    _commit_items()
 
 
 def refresh_list(select=None):
@@ -840,8 +857,7 @@ def checklist_proc(hwnd_lb, msg, wp, lp):
         # WM_LBUTTONDOWN 的坐标在 lParam（LOWORD=x, HIWORD=y），不是 wParam！
         x = lp & 0xFFFF
         y = (lp >> 16) & 0xFFFF
-        # LB_ITEMFROMPOINT 在自绘 ListBox 上不可靠（恒返回0），
-        # 改用 y/行高 计算索引，并加上当前滚动偏移
+        # 用 y/行高 计算点击行索引（LB_ITEMFROMPOINT 在自绘 ListBox 上不可靠）
         idx = y // ITEM_H
         if 0 <= idx < len(G["items"]):
             G["clicked_item_idx"] = idx     # 记录用户点中的清单行
@@ -920,9 +936,7 @@ def draw_checklist_item(dis_ptr):
 
 @WNDPROC
 def note_list_proc(hwnd_lb, msg, wp, lp):
-    """便签列表：用鼠标坐标精确定位用户点击的项（不依赖 LB_GETCURSEL，
-    后者在非焦点状态下可能返回 -1），记录到 G['clicked_note_idx'] 并切换。
-    """
+    """便签列表：用鼠标坐标精确定位用户点击的项，记录并切换。"""
     if msg == WM_LBUTTONDOWN:
         # 坐标在 lParam 而非 wParam
         y = (lp >> 16) & 0xFFFF
@@ -1189,7 +1203,7 @@ def wnd_proc(hwnd, msg, wp, lp):
         G["hpen_box"] = gdi32.CreatePen(PS_SOLID, 1, CLR_CHECK_BOX)
         G["hpen_mark"] = gdi32.CreatePen(PS_SOLID, 2, CLR_CHECK_MARK)
         G["hfont"] = gdi32.CreateFontW(
-            -14, 0, 0, 0, 400, 0, 0, 0,
+            -APP["font_size"], 0, 0, 0, 400, 0, 0, 0,
             DEFAULT_CHARSET, 0, 0, DEFAULT_QUALITY, 0, APP["font_family"])
 
         # 标题栏控件
@@ -1266,7 +1280,7 @@ def wnd_proc(hwnd, msg, wp, lp):
         else:
             new_note()
 
-        set_topmost(G["topmost"])
+        # 置顶由 main() 在窗口创建完成后统一设置（此处设置会被创建流程覆盖）
         relayout()
         # 首次启动即可编辑：WM_CREATE 期间窗口尚未显示，此时 SetFocus 会失效。
         # 用 0ms 延迟定时器把「激活窗口 + 聚焦编辑框」推迟到消息循环开始后执行。
@@ -1453,8 +1467,7 @@ def main():
         if err != 1410:   # ERROR_CLASS_ALREADY_EXISTS
             raise ctypes.WinError(err)
 
-    st = load_state()
-    G["topmost"] = st.get("topmost", "1") != "0"
+    st = load_state()   # 置顶状态由 WM_CREATE 恢复；此处仅用于初始位置/尺寸
     try:
         ix = int(st.get("x", APP["default_x"]))
         iy = int(st.get("y", APP["default_y"]))
