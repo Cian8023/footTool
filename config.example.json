@@ -1,0 +1,83 @@
+{
+  "_说明": "复制本文件为 config.json 即可生效。所有项均可省略，省略时使用内置默认值。",
+  "_优先级": "环境变量 > config.json > 内置默认值",
+
+  "app": {
+    "window_title": "便签",
+    "window_class": "StickyNoteWndClass",
+    "note_name_prefix": "便签",
+    "data_dir": "notes",
+    "state_filename": "state.txt",
+    "note_extension": ".txt",
+    "default_x": 180,
+    "default_y": 120,
+    "font_family": "Microsoft YaHei UI",
+    "font_size": 14,
+    "always_on_top": true,
+    "autosave_ms": 30000,
+    "screen_keep_px": 40,
+    "_注释": {
+      "data_dir": "便签数据目录。相对路径按脚本目录解析；支持 ~ 与绝对路径。",
+      "default_x/y": "首次启动（无 state.txt）时的窗口左上角屏幕坐标。",
+      "font_family": "系统已安装字体名；Linux/macOS 此程序不适用（Win32 only）。",
+      "autosave_ms": "定时兜底保存间隔（毫秒），勾选/添加会即时保存。",
+      "screen_keep_px": "拖动时窗口至少保留多少像素在屏幕可见区内。"
+    }
+  },
+
+  "layout": {
+    "window_width": 372,
+    "window_height": 452,
+    "square_size": 56,
+    "title_height": 34,
+    "list_width": 112,
+    "tool_height": 38,
+    "radius_expand": 18,
+    "radius_collapse": 14,
+    "item_height": 24,
+    "checkbox_width": 24,
+    "done_keep": 10,
+    "drag_threshold": 4,
+    "_注释": {
+      "done_keep": "已完成（划线）条目最多保留条数，超出自动移除最旧记录。",
+      "item_height": "清单行高，也是点击定位行的依据，改动后点击区域会同步变化。"
+    }
+  },
+
+  "colors": {
+    "_说明": "颜色为 [R, G, B] 三元组，取值 0-255",
+    "title": [44, 46, 52],
+    "tool": [238, 238, 240],
+    "paper": [255, 249, 214],
+    "list": [255, 253, 240],
+    "text_dark": [38, 38, 42],
+    "text_light": [235, 235, 240],
+    "accent": [255, 140, 60],
+    "status_ok": [90, 120, 90],
+    "done_text": [158, 158, 158],
+    "done_bg": [246, 246, 240],
+    "check_box": [120, 124, 130],
+    "check_mark": [76, 154, 100],
+    "input_bg": [255, 252, 235],
+    "delete_x": [190, 110, 110]
+  },
+
+  "texts": {
+    "_说明": "界面文案，可改成任意语言。{name}/{done}/{total} 为占位符，请勿删除。",
+    "app_name": "便签",
+    "status_saved": "✓ 自动保存    {done}/{total} 完成",
+    "delete_confirm": "确定删除便签「{name}」吗？\n此操作不可恢复。",
+    "delete_title": "便签 · 删除",
+    "invalid_name": "名称不能包含 \\ / : * ? \" < > | 这些字符。",
+    "duplicate_name": "已存在同名便签，请使用其他名称。",
+    "btn_new": "新建",
+    "btn_rename": "重命名",
+    "btn_delete": "删除",
+    "expand_icon": "▼",
+    "collapse_icon": "▲",
+    "pin_on": "★",
+    "pin_off": "☆",
+    "btn_close": "✕",
+    "delete_row_mark": "✕"
+  }
+}

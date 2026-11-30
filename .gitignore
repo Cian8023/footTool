@@ -1,0 +1,19 @@
+# 个人便签数据（运行时生成，含用户私密内容，绝不入库）
+notes/
+
+# 个人配置（示例配置 config.example.json 才入库）
+config.json
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+
+# 调试/自检产物
+_probe.txt
+_dragtest.txt
+_keydiag.txt
+_mousediag.txt
+
+# 系统文件
+Thumbs.db
+desktop.ini
