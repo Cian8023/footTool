@@ -376,7 +376,8 @@ LBN_SELCHANGE = 1
 BN_CLICKED = 0
 
 LB_ADDSTRING, LB_RESETCONTENT = 0x0180, 0x0184
-LB_GETCURSEL, LB_SETCURSEL = 0x0188, 0x018E
+LB_GETCURSEL, LB_SETCURSEL = 0x0188, 0x0186
+LB_GETTOPINDEX, LB_SETTOPINDEX = 0x018E, 0x0197
 LBS_NOTIFY, LBS_OWNERDRAWFIXED, LBS_HASSTRINGS = 0x0001, 0x0010, 0x0040
 WM_DRAWITEM, WM_MEASUREITEM = 0x002B, 0x002C
 ITEM_H = LAYOUT["item_height"]
@@ -647,10 +648,16 @@ def refresh_checklist():
     G["items"] = normalize_items(G["items"])
     if not (0 <= G.get("clicked_item_idx", -1) < len(G["items"])):
         G["clicked_item_idx"] = -1
+    # LB_RESETCONTENT 会把滚动位置打回顶部，先记后恢复
+    top = send(h, LB_GETTOPINDEX, 0, 0)
+    if top < 0:
+        top = 0
     send(h, LB_RESETCONTENT)
     for it in G["items"]:
         buf = ctypes.create_unicode_buffer(it["text"])
         send(h, LB_ADDSTRING, 0, ctypes.addressof(buf))
+    if top > 0 and top < len(G["items"]):
+        send(h, LB_SETTOPINDEX, top, 0)
     update_status()
 
 
@@ -868,10 +875,13 @@ def input_proc(hwnd_input, msg, wp, lp):
 
 
 def _item_index_at(hwnd_lb, y):
-    """由鼠标 y 坐标计算清单行索引；超出范围返回 -1。
-    LB_ITEMFROMPOINT 在自绘 ListBox 上不可靠，直接用 y/行高。
+    """由鼠标 y 坐标计算清单行索引（含滚动偏移）；越界返回 -1。
+    用 LB_GETTOPINDEX 读取当前滚动位置，y 相对于控件客户区。
     """
-    idx = y // ITEM_H
+    top = send(hwnd_lb, LB_GETTOPINDEX, 0, 0)
+    if top < 0:                      # 极端情况下消息失败，退回无偏移
+        top = 0
+    idx = top + y // ITEM_H
     return idx if 0 <= idx < len(G["items"]) else -1
 
 
@@ -909,7 +919,8 @@ def checklist_proc(hwnd_lb, msg, wp, lp):
         if not d["dragging"] and abs(y - d["start_y"]) >= DRAG_THRESHOLD:
             d["dragging"] = True
         if d["dragging"]:
-            target = y // ITEM_H
+            top = send(hwnd_lb, LB_GETTOPINDEX, 0, 0)
+            target = (top if top >= 0 else 0) + y // ITEM_H
             # 保留首尾边界；列表底部之外的拖到末尾，顶部之外拖到开头
             if target < 0:
                 target = 0
