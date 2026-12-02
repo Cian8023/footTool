@@ -57,6 +57,7 @@ pythonw sticky_note.py      :: 无控制台窗口（推荐）
 | `STICKYNOTE_AUTOSAVE_MS` | `app.autosave_ms` |
 | `STICKYNOTE_ALWAYS_ON_TOP` | `app.always_on_top`（`1/true/yes/on`） |
 | `STICKYNOTE_DONE_KEEP` | `layout.done_keep` |
+| `STICKYNOTE_AUTOSTART_NAME` | `app.autostart_name`（自启注册表项名） |
 
 示例：
 
@@ -65,6 +66,22 @@ set STICKYNOTE_DATA_DIR=D:\my-notes
 set STICKYNOTE_DONE_KEEP=20
 pythonw sticky_note.py
 ```
+
+## 开机自启
+
+双击 `设置开机自启.bat`，按菜单选择即可启用 / 关闭 / 查询（写入当前用户的注册表 `Run` 键，**无需管理员权限**）。启用后登录 Windows 时便签会自动运行，使用 `pythonw` 静默启动、无黑框。
+
+也可用命令行：
+
+```bat
+python sticky_note.py --install-autostart     :: 启用
+python sticky_note.py --uninstall-autostart   :: 关闭
+python sticky_note.py --autostart-status      :: 查询
+```
+
+注册表项名默认为 `StickyNote`，可通过 `app.autostart_name` 配置或 `STICKYNOTE_AUTOSTART_NAME` 环境变量修改（**修改前请先关闭旧自启**，否则会残留旧项）。
+
+自启命令会自动把工作目录切到脚本目录，保证便签数据仍写在脚本旁的 `notes/`。
 
 ## 数据存储
 
@@ -84,6 +101,7 @@ pythonw sticky_note.py
 ```
 sticky_note.py          主程序（唯一源码）
 启动便签.bat            Windows 启动器
+设置开机自启.bat        开机自启设置（交互式菜单）
 config.example.json     示例配置（复制到 config.json 生效）
 .gitignore              排除个人数据与缓存
 README.md               本说明

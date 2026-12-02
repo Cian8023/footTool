@@ -16,12 +16,14 @@
     "always_on_top": true,
     "autosave_ms": 30000,
     "screen_keep_px": 40,
+    "autostart_name": "StickyNote",
     "_注释": {
       "data_dir": "便签数据目录。相对路径按脚本目录解析；支持 ~ 与绝对路径。",
       "default_x/y": "首次启动（无 state.txt）时的窗口左上角屏幕坐标。",
       "font_family": "系统已安装字体名；Linux/macOS 此程序不适用（Win32 only）。",
       "autosave_ms": "定时兜底保存间隔（毫秒），勾选/添加会即时保存。",
-      "screen_keep_px": "拖动时窗口至少保留多少像素在屏幕可见区内。"
+      "screen_keep_px": "拖动时窗口至少保留多少像素在屏幕可见区内。",
+      "autostart_name": "开机自启在注册表 Run 键中的项名；改此项前请先关闭旧自启。"
     }
   },
 

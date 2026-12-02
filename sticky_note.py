@@ -12,6 +12,11 @@
   python  sticky_note.py          # 正常启动
   pythonw sticky_note.py          # 无控制台窗口启动（推荐）
 
+开机自启（双击「设置开机自启.bat」更方便）：
+  python sticky_note.py --install-autostart     # 启用（写入当前用户的 Run 键）
+  python sticky_note.py --uninstall-autostart   # 关闭
+  python sticky_note.py --autostart-status      # 查询状态
+
 配置（无需改源码）：
   1) 复制 config.example.json 为 config.json 后编辑
   2) 或用环境变量覆盖，例如 STICKYNOTE_DATA_DIR=D:\\my-notes
@@ -26,6 +31,7 @@ import sys
 import json
 import time
 import ctypes
+import winreg
 from ctypes import wintypes
 
 # ----------------------------------------------------------------------------
@@ -49,7 +55,9 @@ DEFAULT_CONFIG = {
         "font_size": 14,
         "always_on_top": True,
         "autosave_ms": 30000,
-        "screen_keep_px": 40
+        "screen_keep_px": 40,
+        "autostart_name": "StickyNote",
+        "autostart_launch_delay_ms": 0
     },
     "layout": {
         "window_width": 372,
@@ -97,6 +105,7 @@ ENV_OVERRIDES = {
     "STICKYNOTE_AUTOSAVE_MS": ("app", "autosave_ms"),
     "STICKYNOTE_ALWAYS_ON_TOP": ("app", "always_on_top"),
     "STICKYNOTE_DONE_KEEP": ("layout", "done_keep"),
+    "STICKYNOTE_AUTOSTART_NAME": ("app", "autostart_name"),
 }
 
 
@@ -1441,9 +1450,88 @@ def wnd_proc(hwnd, msg, wp, lp):
 
 
 # ----------------------------------------------------------------------------
-# 9. 入口
+# 9. 开机自启（HKCU\...\Run，无需管理员权限；pythonw 静默启动）
+# ----------------------------------------------------------------------------
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+
+def _find_pythonw():
+    """优先用当前解释器的 pythonw.exe，保证无控制台窗口"""
+    cur = sys.executable or ""
+    if os.path.basename(cur).lower() == "pythonw.exe":
+        return cur
+    if os.path.basename(cur).lower() == "python.exe":
+        sibling = os.path.join(os.path.dirname(cur), "pythonw.exe")
+        if os.path.isfile(sibling):
+            return sibling
+    return cur or "pythonw.exe"
+
+
+def autostart_command():
+    """生成 Run 键命令：pythonw 静默启动脚本（路径加引号防空格）"""
+    script = os.path.abspath(__file__)
+    exe = _find_pythonw()
+    return '"%s" "%s"' % (exe, script)
+
+
+def install_autostart():
+    """注册开机自启，返回写入的命令"""
+    cmd = autostart_command()
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN_KEY,
+                            0, winreg.KEY_SET_VALUE) as key:
+        winreg.SetValueEx(key, APP["autostart_name"], 0, winreg.REG_SZ, cmd)
+    return cmd
+
+
+def uninstall_autostart():
+    """移除开机自启，返回是否确实移除了"""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY,
+                            0, winreg.KEY_SET_VALUE) as key:
+            winreg.DeleteValue(key, APP["autostart_name"])
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def is_autostart():
+    """查询当前自启命令；未注册返回 None"""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            value, _ = winreg.QueryValueEx(key, APP["autostart_name"])
+        return value
+    except FileNotFoundError:
+        return None
+
+
+def handle_autostart_args():
+    """处理自启相关命令行参数，返回 True 表示已处理、无需启动 GUI"""
+    args = sys.argv[1:]
+    if "--install-autostart" in args:
+        cmd = install_autostart()
+        print("[OK] 开机自启已启用\n  项名: %s\n  命令: %s"
+              % (APP["autostart_name"], cmd))
+        return True
+    if "--uninstall-autostart" in args:
+        ok = uninstall_autostart()
+        print("[OK] 开机自启已关闭" if ok else "[i] 开机自启原本未开启")
+        return True
+    if "--autostart-status" in args:
+        cmd = is_autostart()
+        if cmd:
+            print("[ON] 开机自启已启用\n  命令: %s" % cmd)
+        else:
+            print("[OFF] 开机自启未启用")
+        return True
+    return False
+
+
+# ----------------------------------------------------------------------------
+# 10. 入口
 # ----------------------------------------------------------------------------
 def main():
+    if handle_autostart_args():
+        return 0
     ensure_dir()
     hinst = kernel32.GetModuleHandleW(None)
     G["hinst"] = hinst
