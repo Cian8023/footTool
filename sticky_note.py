@@ -5,8 +5,10 @@
 特性：
   * 仅用 Python 标准库 ctypes 调用 Win32 API，无需 pip 安装任何包
   * 无边框圆角窗口 + 系统级置顶；收起后变成小方块，可拖动
-  * 多条便签：新建 / 重命名 / 删除 / 列表切换
+  * 多条便签：新建 / 重命名 / 删除 / 列表切换（单实例，防并发写坏数据）
   * 右侧勾选清单：勾选自动加删除线并移至下方，已完成仅保留最近 N 条
+  * 清单项拖拽排序、滚动、长文本省略；删除可 Ctrl+Z 撤销
+  * 每次覆盖前自动备份到 notes/.backup（每便签保留最近 5 份）
 
 运行：
   python  sticky_note.py          # 正常启动
@@ -30,16 +32,24 @@ import re
 import sys
 import json
 import time
+import shutil
+import hashlib
 import ctypes
 import winreg
 from ctypes import wintypes
+
+__version__ = "1.2.0"
 
 # ----------------------------------------------------------------------------
 # 0. 配置：内置默认值 < config.json < 环境变量
 # ----------------------------------------------------------------------------
 # 说明：零第三方依赖，仅用标准库 json。克隆后无需改源码，复制
 # config.example.json 为 config.json 即可自定义；也可用环境变量覆盖。
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+if getattr(sys, "frozen", False):
+    # PyInstaller 打包后 __file__ 位于临时解压目录，数据必须放到 exe 同级
+    BASE_DIR = os.path.dirname(os.path.abspath(sys.executable))
+else:
+    BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 DEFAULT_CONFIG = {
     "app": {
@@ -256,6 +266,11 @@ class DRAWITEMSTRUCT(ctypes.Structure):
     ]
 
 
+class ACCEL(ctypes.Structure):
+    _fields_ = [("fVirt", ctypes.c_byte), ("key", wintypes.WORD),
+                ("cmd", wintypes.WORD)]
+
+
 class MEASUREITEMSTRUCT(ctypes.Structure):
     _fields_ = [
         ("CtlType", wintypes.UINT),
@@ -296,7 +311,6 @@ _sig(user32.GetWindowTextLengthW, [HWND], ctypes.c_int)
 _sig(user32.GetDlgItem, [HWND, ctypes.c_int], HWND)
 _sig(user32.SetFocus, [HWND], HWND)
 _sig(user32.GetFocus, [], HWND)
-_sig(user32.GetKeyState, [ctypes.c_int], ctypes.c_short)
 _sig(user32.SetCapture, [HWND], HWND)
 _sig(user32.GetCapture, [], HWND)
 _sig(user32.ReleaseCapture, [], wintypes.BOOL)
@@ -344,6 +358,10 @@ PS_SOLID = 0
 _sig(gdi32.MoveToEx, [HDC, ctypes.c_int, ctypes.c_int, ctypes.POINTER(wintypes.POINT)], wintypes.BOOL)
 _sig(gdi32.LineTo, [HDC, ctypes.c_int, ctypes.c_int], wintypes.BOOL)
 _sig(kernel32.GetModuleHandleW, [wintypes.LPCWSTR], wintypes.HMODULE)
+_sig(kernel32.CreateMutexW, [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR], wintypes.HANDLE)
+_sig(kernel32.CloseHandle, [wintypes.HANDLE], wintypes.BOOL)
+_sig(user32.CreateAcceleratorTableW, [ctypes.c_void_p, ctypes.c_int], wintypes.HANDLE)
+_sig(user32.TranslateAcceleratorW, [HWND, wintypes.HANDLE, ctypes.POINTER(wintypes.MSG)], ctypes.c_int)
 
 # 重命名输入框所需的子类化 API
 _sig(user32.SetWindowLongPtrW, [HWND, ctypes.c_int, WNDPROC], WNDPROC)
@@ -367,6 +385,7 @@ WM_CREATE, WM_DESTROY, WM_SIZE, WM_PAINT, WM_CLOSE = 0x0001, 0x0002, 0x0005, 0x0
 WM_COMMAND, WM_TIMER, WM_LBUTTONDOWN = 0x0111, 0x0113, 0x0201
 WM_MOUSEMOVE, WM_LBUTTONUP = 0x0200, 0x0202
 WM_SETFONT, WM_KEYDOWN, WM_KILLFOCUS = 0x0030, 0x0100, 0x0008
+WM_UNDO = 0x00C7
 WM_CHAR = 0x0102
 WM_ACTIVATE = 0x0006
 WA_ACTIVE, WA_CLICKACTIVE = 1, 2
@@ -386,8 +405,7 @@ CHECKBOX_W = LAYOUT["checkbox_width"]
 DONE_KEEP = LAYOUT["done_keep"]
 
 VK_RETURN, VK_ESCAPE = 0x0D, 0x1B
-VK_CONTROL, VK_Z = 0x11, 0x5A
-VK_N, VK_DELETE = 0x4E, 0x2E
+VK_Z, VK_N, VK_DELETE = 0x5A, 0x4E, 0x2E
 SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN = 76, 77
 SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN = 78, 79
 DRAG_THRESHOLD = LAYOUT["drag_threshold"]   # 超过该位移才算拖动
@@ -488,8 +506,33 @@ def read_note(name):
         return ""
 
 
+BACKUP_DIR = os.path.join(NOTES_DIR, ".backup")
+BACKUP_KEEP = 5
+
+
+def backup_note(name):
+    """覆盖前把旧版本复制到 notes/.backup，每个便签仅保留最近 BACKUP_KEEP 份"""
+    src = note_path(name)
+    if not os.path.isfile(src):
+        return
+    try:
+        os.makedirs(BACKUP_DIR, exist_ok=True)
+        base = strip_ext(name)
+        dst = os.path.join(BACKUP_DIR, "%s.%s.bak"
+                           % (base, time.strftime("%Y%m%d-%H%M%S")))
+        shutil.copy2(src, dst)
+        prefix = base + "."
+        olds = sorted(f for f in os.listdir(BACKUP_DIR)
+                      if f.startswith(prefix) and f.endswith(".bak"))
+        for f in olds[:-BACKUP_KEEP]:
+            os.remove(os.path.join(BACKUP_DIR, f))
+    except OSError:
+        pass                      # 备份失败不影响正常保存
+
+
 def write_note(name, content):
     ensure_dir()
+    backup_note(name)
     tmp = note_path(name) + ".tmp"
     with open(tmp, "w", encoding="utf-8", newline="") as f:
         f.write(content)
@@ -647,7 +690,8 @@ G = {
     "clicked_item_idx": -1,               # 用户在勾选清单中实际点击的行索引
     # 清单项拖拽排序：{src, cur, start_y, dragging} 或 None
     "item_drag": None,
-    "undo_stack": [],                     # 删除撤销栈（最多 20 步）
+    "undo_items": {},                     # 清单行撤销栈：{便签名: [action]}（每栈最多 20）
+    "undo_note": None,                    # 整条便签删除的撤销动作（一次）
     "notes": [], "current": None,
     "dirty": False, "topmost": True, "expanded": True,
     "renaming": False, "h_rename_edit": None, "old_proc": None,
@@ -744,21 +788,32 @@ def toggle_item(index):
     _commit_items()
 
 
-def push_undo(action):
-    """记录一次可撤销操作（action 为可调用对象）"""
-    stack = G["undo_stack"]
+def push_undo(action, note=None):
+    """记录清单行撤销动作，按便签隔离，避免跨便签误撤销"""
+    key = G["current"] if note is None else note
+    key = key or ""
+    stack = G["undo_items"].setdefault(key, [])
     stack.append(action)
     if len(stack) > 20:
         stack.pop(0)
 
 
+def push_undo_note(action):
+    """记录整条便签删除的撤销动作（仅保留最近一次）"""
+    G["undo_note"] = action
+
+
 def undo_last():
-    """撤销最近一次删除，返回是否成功"""
-    if not G["undo_stack"]:
-        return False
-    action = G["undo_stack"].pop()
-    action()
-    return True
+    """撤销最近一次删除：优先当前便签的清单行，其次整条便签删除"""
+    stack = G["undo_items"].get(G["current"] or "")
+    if stack:
+        stack.pop()()
+        return True
+    if G["undo_note"]:
+        action, G["undo_note"] = G["undo_note"], None
+        action()
+        return True
+    return False
 
 
 def delete_item(index):
@@ -766,10 +821,7 @@ def delete_item(index):
     if index < 0 or index >= len(G["items"]):
         return
     removed = dict(G["items"][index])
-    note_name = G["current"]
-    def restore(it=removed, pos=index, name=note_name):
-        if name != G["current"] or not name:
-            return
+    def restore(it=removed, pos=index):
         if 0 <= pos <= len(G["items"]):
             G["items"].insert(pos, it)
             _commit_items()
@@ -801,7 +853,7 @@ def refresh_list(select=None):
     send(h, LB_RESETCONTENT)
     G["notes"] = list_notes()
     for name in G["notes"]:
-        buf = ctypes.create_unicode_buffer(name)
+        buf = ctypes.create_unicode_buffer(strip_ext(name))   # 列表只显示名称，不带扩展名
         send(h, LB_ADDSTRING, 0, ctypes.addressof(buf))
     if select and select in G["notes"]:
         send(h, LB_SETCURSEL, G["notes"].index(select), 0)
@@ -864,7 +916,7 @@ def delete_note():
     saved_content = read_note(target)          # 备份内容供撤销恢复
     ts_snapshot = {k: v for k, v in load_ts_map().items()
                    if k.startswith(target + "\t")}
-    def restore_note(name=target, content=saved_content, tss=ts_snapshot, pos=idx):
+    def restore_note(name=target, content=saved_content, tss=ts_snapshot):
         if name in G["notes"]:                # 同名便签已存在则不覆盖
             return
         write_note(name, content)
@@ -875,7 +927,7 @@ def delete_note():
         refresh_list(name)
         if name in G["notes"]:
             select_note(G["notes"].index(name))
-    push_undo(restore_note)
+    push_undo_note(restore_note)
     try:
         os.remove(note_path(target))
     except OSError:
@@ -969,15 +1021,6 @@ def input_proc(hwnd_input, msg, wp, lp):
     if msg == WM_CHAR and wp == VK_RETURN:
         _enter_add()
         return 0
-    if msg == WM_KEYDOWN and wp == VK_Z:
-        ctrl = (user32.GetKeyState(VK_CONTROL) & 0x8000) != 0
-        if ctrl and not get_text(hwnd_input):
-            if undo_last():
-                return 0
-    if msg == WM_KEYDOWN and wp == VK_N:
-        if (user32.GetKeyState(VK_CONTROL) & 0x8000) != 0:
-            new_note()
-            return 0
     if G.get("input_old_proc"):
         return user32.CallWindowProcW(G["input_old_proc"], hwnd_input, msg, wp, lp)
     return 0
@@ -1002,10 +1045,6 @@ def checklist_proc(hwnd_lb, msg, wp, lp):
        - 文本区拖动 → 实时排序（相邻项让位），松开后保存
        - Ctrl+Z     → 撤销最近一次删除
     """
-    if msg == WM_KEYDOWN and wp == VK_Z:
-        if (user32.GetKeyState(VK_CONTROL) & 0x8000) != 0:
-            if undo_last():
-                return 0
     if msg == WM_KEYDOWN and wp == VK_DELETE:
         ci = G.get("clicked_item_idx", -1)
         if 0 <= ci < len(G["items"]):
@@ -1084,6 +1123,19 @@ def checklist_proc(hwnd_lb, msg, wp, lp):
     return 0
 
 
+def _char_width(hdc, ch):
+    """单字符宽度（按字符缓存，避免拖动重绘时反复调用 GDI）"""
+    cache = G.setdefault("char_w", {})
+    w = cache.get(ch)
+    if w is None:
+        cb = ctypes.create_unicode_buffer(ch)
+        cs = wintypes.SIZE()
+        gdi32.GetTextExtentPoint32W(hdc, cb, 1, ctypes.byref(cs))
+        w = cs.cx
+        cache[ch] = w
+    return w
+
+
 def _fit_text(hdc, text, max_w):
     """量宽截断文本并加省略号，避免溢出到 ✕ 区域"""
     sz = wintypes.SIZE()
@@ -1091,22 +1143,16 @@ def _fit_text(hdc, text, max_w):
     if gdi32.GetTextExtentPoint32W(hdc, buf, len(text), ctypes.byref(sz)) and sz.cx <= max_w:
         return text, sz
     ellipsis = "…"
-    eb = ctypes.create_unicode_buffer(ellipsis)
-    ew = wintypes.SIZE()
-    gdi32.GetTextExtentPoint32W(hdc, eb, 1, ctypes.byref(ew))
-    limit = max_w - ew.cx
+    limit = max_w - _char_width(hdc, ellipsis)
     if limit <= 0:
-        return "", ew
-    # 逐字符累加宽度（清单文本通常不长，线性足够）
+        return "", sz
     used = 0
     cut = 0
     for ch in text:
-        cb = ctypes.create_unicode_buffer(ch)
-        cs = wintypes.SIZE()
-        gdi32.GetTextExtentPoint32W(hdc, cb, 1, ctypes.byref(cs))
-        if used + cs.cx > limit:
+        w = _char_width(hdc, ch)
+        if used + w > limit:
             break
-        used += cs.cx
+        used += w
         cut += 1
     result = text[:cut] + ellipsis
     rb = ctypes.create_unicode_buffer(result)
@@ -1630,6 +1676,18 @@ def wnd_proc(hwnd, msg, wp, lp):
     if msg == WM_COMMAND:
         cid = wp & 0xFFFF
         notify = (wp >> 16) & 0xFFFF
+        # 加速键（TranslateAccelerator 以 notify=1 派发 WM_COMMAND）
+        if cid == CMD_ACCEL_NEW:
+            new_note()
+            return 0
+        if cid == CMD_ACCEL_UNDO:
+            # 输入框有内容时优先做文本撤销，不抢占用户输入习惯
+            focus = user32.GetFocus()
+            if focus == G["h_input"] and get_text(focus):
+                send(focus, WM_UNDO, 0, 0)
+            else:
+                undo_last()
+            return 0
         if cid == IDC_BTN_TOGGLE and notify == BN_CLICKED:
             set_expanded(not G["expanded"])
         elif cid == IDC_BTN_PIN and notify == BN_CLICKED:
@@ -1768,10 +1826,48 @@ def handle_autostart_args():
 
 
 # ----------------------------------------------------------------------------
-# 10. 入口
+# 10. 单实例互斥 + 全局快捷键表
+# ----------------------------------------------------------------------------
+ERROR_ALREADY_EXISTS = 183
+CMD_ACCEL_NEW, CMD_ACCEL_UNDO = 9001, 9002
+
+
+def acquire_single_instance():
+    """命名互斥：同一便签目录只允许一个实例，避免并发写坏数据。
+
+    返回互斥句柄；已有实例时激活其窗口并返回 None。
+    """
+    tag = hashlib.md5(BASE_DIR.encode("utf-8")).hexdigest()[:10]
+    name = "Local\\StickyNote_%s" % tag
+    h = kernel32.CreateMutexW(None, False, name)
+    if not h:                       # 创建失败不阻塞使用
+        return None
+    if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
+        hwnd = user32.FindWindowW(CLASS_NAME, None)
+        if hwnd:                    # 把已有窗口拉到前台，提示用户
+            user32.ShowWindow(hwnd, 9)          # SW_RESTORE
+            user32.SetForegroundWindow(hwnd)
+        kernel32.CloseHandle(h)
+        return None
+    return h
+
+
+def build_accelerators():
+    """Ctrl+N 新建、Ctrl+Z 撤销（FVIRTKEY|FCONTROL）"""
+    FVIRTKEY, FCONTROL = 0x01, 0x08
+    arr = (ACCEL * 2)(
+        ACCEL(FVIRTKEY | FCONTROL, VK_N, CMD_ACCEL_NEW),
+        ACCEL(FVIRTKEY | FCONTROL, VK_Z, CMD_ACCEL_UNDO))
+    return user32.CreateAcceleratorTableW(ctypes.byref(arr), 2)
+
+
+# ----------------------------------------------------------------------------
+# 11. 入口
 # ----------------------------------------------------------------------------
 def main():
     if handle_autostart_args():
+        return 0
+    if acquire_single_instance() is None:   # 已有实例：已激活其窗口，直接退出
         return 0
     ensure_dir()
     hinst = kernel32.GetModuleHandleW(None)
@@ -1822,10 +1918,13 @@ def main():
     user32.SetForegroundWindow(hwnd)
     user32.BringWindowToTop(hwnd)
 
+    G["h_accel"] = build_accelerators()
     msg = wintypes.MSG()
     while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-        user32.TranslateMessage(ctypes.byref(msg))
-        user32.DispatchMessageW(ctypes.byref(msg))
+        # 先过加速键表（Ctrl+N/Ctrl+Z），未匹配再走常规分发
+        if not user32.TranslateAcceleratorW(hwnd, G["h_accel"], ctypes.byref(msg)):
+            user32.TranslateMessage(ctypes.byref(msg))
+            user32.DispatchMessageW(ctypes.byref(msg))
     return 0
 
 

@@ -5,6 +5,7 @@
 import os
 import sys
 import json
+import ctypes
 import tempfile
 import unittest
 from unittest import mock
@@ -77,8 +78,6 @@ class TestDataLayer(unittest.TestCase):
         items = [{"text": "A", "done": False}, {"text": "X", "done": True},
                  {"text": "B", "done": False}]
         self.assertEqual(sn.serialize_items(items), "[ ] A\n[x] X\n[ ] B\n")
-
-    def test_serialize_empty(self):
         self.assertEqual(sn.serialize_items([]), "")
 
     def test_normalize_by_timestamp(self):
@@ -99,12 +98,10 @@ class TestDataLayer(unittest.TestCase):
             out = sn.normalize_items(items)
             self.assertEqual([i["text"] for i in out], ["1", "2"])
 
-    def test_natural_key_order(self):
+    def test_simple_helpers(self):
         names = ["便签 10.txt", "便签 2.txt", "便签 1.txt"]
         self.assertEqual(sorted(names, key=sn.natural_key),
                          ["便签 1.txt", "便签 2.txt", "便签 10.txt"])
-
-    def test_strip_ext_case_insensitive(self):
         self.assertEqual(sn.strip_ext("便签 1.TXT"), "便签 1")
 
 
@@ -119,7 +116,8 @@ class TestBusinessLogic(unittest.TestCase):
         sn.G["items"] = []
         sn.G["input_text"] = ""
         sn.G["clicked_item_idx"] = -1
-        sn.G["undo_stack"] = []
+        sn.G["undo_items"] = {}
+        sn.G["undo_note"] = None
         sn.G["current"] = "便签 1.txt"
 
     def test_add_ignores_blank(self):
@@ -143,13 +141,24 @@ class TestBusinessLogic(unittest.TestCase):
         self.assertEqual([i["text"] for i in sn.G["items"]], ["A", "B"])
 
     def test_undo_empty(self):
-        sn.G["undo_stack"] = []
+        sn.G["undo_items"] = {}
+        sn.G["undo_note"] = None
         self.assertFalse(sn.undo_last())
 
     def test_undo_stack_limit(self):
         for _ in range(25):
             sn.push_undo(lambda: None)
-        self.assertEqual(len(sn.G["undo_stack"]), 20)
+        self.assertEqual(len(sn.G["undo_items"]["便签 1.txt"]), 20)
+
+    def test_undo_isolated_per_note(self):
+        sn.G["items"] = [{"text": "A", "done": False}]
+        sn.delete_item(0)
+        sn.G["current"] = "便签 2.txt"          # 切到别的便签
+        sn.G["items"] = []
+        self.assertFalse(sn.undo_last())        # 不应撤销别的便签的删除
+        sn.G["current"] = "便签 1.txt"
+        self.assertTrue(sn.undo_last())
+        self.assertEqual([i["text"] for i in sn.G["items"]], ["A"])
 
     def test_pending_insert_pos(self):
         sn.G["items"] = [{"text": "A", "done": False},
@@ -164,9 +173,40 @@ class TestConstants(unittest.TestCase):
         self.assertEqual(sn.LB_SETTOPINDEX, 0x0197)
 
     def test_autostart_command_shape(self):
+        # 不依赖发行版是否带 pythonw，只校验"解释器 + 脚本"两段带引号路径
         cmd = sn.autostart_command()
-        self.assertIn("pythonw", cmd.lower())
-        self.assertTrue(cmd.strip().startswith('"'))
+        self.assertGreaterEqual(cmd.count('"'), 4)
+        self.assertIn("sticky_note.py", cmd)
+
+    def test_backup_keeps_latest(self):
+        d = tempfile.mkdtemp()
+        stamps = iter("t%02d" % i for i in range(10))
+        with mock.patch.object(sn, "NOTES_DIR", d), \
+             mock.patch.object(sn, "BACKUP_DIR", os.path.join(d, ".backup")), \
+             mock.patch.object(sn, "BACKUP_KEEP", 2), \
+             mock.patch.object(sn.time, "strftime", side_effect=lambda _f: next(stamps)):
+            for i in range(5):
+                sn.write_note("n.txt", "v%d\n" % i)
+            bdir = os.path.join(d, ".backup")
+            files = sorted(os.listdir(bdir))
+            # 5 次写入产生 4 次备份（首次无旧文件），仅保留最近 2 份
+            self.assertEqual(files, ["n.t02.bak", "n.t03.bak"])
+            with open(os.path.join(d, "n.txt"), encoding="utf-8") as f:
+                self.assertEqual(f.read(), "v4\n")
+
+    def test_char_width_cached(self):
+        sn.user32.GetDC.argtypes = [ctypes.c_void_p]
+        sn.user32.GetDC.restype = ctypes.c_void_p
+        sn.user32.ReleaseDC.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        sn.G.pop("char_w", None)
+        hdc = sn.user32.GetDC(None)
+        try:
+            w1 = sn._char_width(hdc, "字")
+            w2 = sn._char_width(hdc, "字")
+            self.assertEqual(w1, w2)
+            self.assertIn("字", sn.G["char_w"])
+        finally:
+            sn.user32.ReleaseDC(None, hdc)
 
 
 if __name__ == "__main__":

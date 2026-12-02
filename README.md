@@ -1,5 +1,7 @@
 # 桌面勾选清单便签
 
+![界面截图](docs/screenshot.png)
+
 一个零第三方依赖的 Windows 桌面便签：右侧是带勾选框的待办清单，勾选后自动加删除线并移到下方；已完成条目只保留最近 N 条。支持窗口置顶、收起成小方块、拖动与位置记忆。
 
 ## 特性
@@ -9,7 +11,9 @@
 - 右侧清单：输入框回车添加事项；点左侧方框勾选；点行尾 `✕` 删除该行
 - **拖拽排序**：按住清单项文本区上下拖动，相邻项实时让位，松手即保存新顺序（已完成/未完成可混排）
 - 勾选自动加删除线并移到列表下方，已完成按**真实完成时间**保留最近 10 条（可配）
-- **快捷键**：输入框回车添加事项；`Ctrl+N` 新建便签；`Ctrl+Z` 撤销最近删除；清单项获得焦点时 `Delete` 删除该行；误删可恢复（便签正文 + 清单行）
+- **快捷键**：输入框回车添加事项；`Ctrl+N` 新建便签、`Ctrl+Z` 撤销删除（全局生效，输入框有内容时优先撤销文本）；清单获得焦点时 `Delete` 删除**最后点击的那一行**
+- **单实例**：同一目录重复启动会激活已有窗口并退出，避免两个实例同时写坏数据
+- **自动备份**：每次覆盖保存前备份到 `notes/.backup/`，每个便签保留最近 5 份
 - 长事项自动省略显示，不溢出到删除按钮区
 - 窗口置顶开关、收起/展开、拖动（含边界限制）、松手自动保存位置
 - 纯文本 `.txt` 持久化：勾选/添加即时保存 + 定时兜底 + 退出保存
@@ -102,13 +106,17 @@ python sticky_note.py --autostart-status      :: 查询
 
 ## 测试
 
-项目自带轻量白盒测试（纯标准库，20 个用例覆盖配置、数据层、核心逻辑、常量）：
+项目自带轻量白盒测试（纯标准库，21 个用例覆盖配置、数据层、核心逻辑、备份、常量）：
 
 ```bat
 python -m unittest discover -s tests -v
 ```
 
-无需安装 pytest，无需启动 GUI。
+无需安装 pytest，无需启动 GUI。GitHub Actions 会在 Windows 上跑多版本 Python 回归。
+
+## 打包为独立 EXE
+
+双击 `打包exe.bat`（自动安装 PyInstaller 并构建），产物在 `dist\StickyNote.exe`，目标机器无需安装 Python。`notes/` 与 `config.json` 会生成在 EXE 同级目录。
 
 ## 目录结构
 
@@ -116,11 +124,13 @@ python -m unittest discover -s tests -v
 sticky_note.py          主程序（唯一源码）
 启动便签.bat            Windows 启动器
 设置开机自启.bat        开机自启设置（交互式菜单）
+打包exe.bat             打包为独立 EXE
 config.example.json     示例配置（复制到 config.json 生效）
-.gitignore              排除个人数据与缓存
-README.md               本说明
+CHANGELOG.md            版本更新记录
 LICENSE                 MIT 许可
+README.md               本说明
 tests/                  轻量白盒测试套件
+.github/workflows/      CI（Windows 多版本 Python）
 notes/                  运行时数据（首次启动自动创建，不入库）
 ```
 
