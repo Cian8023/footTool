@@ -80,7 +80,8 @@ DEFAULT_CONFIG = {
         "accent": [255, 140, 60], "status_ok": [90, 120, 90],
         "done_text": [158, 158, 158], "done_bg": [246, 246, 240],
         "check_box": [120, 124, 130], "check_mark": [76, 154, 100],
-        "input_bg": [255, 252, 235], "delete_x": [190, 110, 110]
+        "input_bg": [255, 252, 235], "delete_x": [190, 110, 110],
+        "drag_bg": [214, 236, 250], "drag_line": [70, 130, 200]
     },
     "texts": {
         "app_name": "便签",
@@ -419,6 +420,8 @@ CLR_CHECK_BOX = color("check_box")
 CLR_CHECK_MARK = color("check_mark")
 CLR_INPUT_BG = color("input_bg")
 CLR_DELETE_X = color("delete_x")
+CLR_DRAG_BG = color("drag_bg")
+CLR_DRAG_LINE = color("drag_line")
 
 # 尺寸（均来自配置）
 WIN_W = LAYOUT["window_width"]
@@ -506,10 +509,13 @@ def parse_items(text):
 
 
 def serialize_items(items):
-    """序列化：未完成在前，已完成在后（顺序即完成先后）"""
-    pending = ["[ ] " + it["text"] for it in items if not it["done"]]
-    done = ["[x] " + it["text"] for it in items if it["done"]]
-    return "\n".join(pending + done) + ("\n" if (pending or done) else "")
+    """序列化：严格按 items 当前顺序保存（支持拖拽自定义排序）。
+
+    分组由 toggle_item 负责：勾选时移到末尾、取消时回到未完成区末尾。
+    老数据（无前缀）解析后为未完成，首次保存会补上 [ ] 前缀。
+    """
+    return "\n".join(("[x] " if it["done"] else "[ ] ") + it["text"]
+                     for it in items) + ("\n" if items else "")
 
 
 def normalize_items(items):
@@ -601,6 +607,8 @@ G = {
     "input_text": "",                     # 输入框内容暂存（EN_CHANGE 实时更新）
     "clicked_note_idx": -1,               # 用户在便签列表中实际点击的项索引
     "clicked_item_idx": -1,               # 用户在勾选清单中实际点击的行索引
+    # 清单项拖拽排序：{src, cur, start_y, dragging} 或 None
+    "item_drag": None,
     "notes": [], "current": None,
     "dirty": False, "topmost": True, "expanded": True,
     "renaming": False, "h_rename_edit": None, "old_proc": None,
@@ -859,27 +867,73 @@ def input_proc(hwnd_input, msg, wp, lp):
     return 0
 
 
+def _item_index_at(hwnd_lb, y):
+    """由鼠标 y 坐标计算清单行索引；超出范围返回 -1。
+    LB_ITEMFROMPOINT 在自绘 ListBox 上不可靠，直接用 y/行高。
+    """
+    idx = y // ITEM_H
+    return idx if 0 <= idx < len(G["items"]) else -1
+
+
 @WNDPROC
 def checklist_proc(hwnd_lb, msg, wp, lp):
-    """自绘清单：左侧勾选框→切换状态；右侧 ✕→删除该行；中间→记录选中行"""
+    """自绘清单交互：
+       - 左侧勾选框 → 切换完成状态
+       - 右侧 ✕     → 删除该行
+       - 文本区拖动 → 实时排序（相邻项让位），松开后保存
+    """
     if msg == WM_LBUTTONDOWN:
-        # WM_LBUTTONDOWN 的坐标在 lParam（LOWORD=x, HIWORD=y），不是 wParam！
         x = lp & 0xFFFF
         y = (lp >> 16) & 0xFFFF
-        # 用 y/行高 计算点击行索引（LB_ITEMFROMPOINT 在自绘 ListBox 上不可靠）
-        idx = y // ITEM_H
-        if 0 <= idx < len(G["items"]):
-            G["clicked_item_idx"] = idx     # 记录用户点中的清单行
+        idx = _item_index_at(hwnd_lb, y)
+        if idx >= 0:
+            G["clicked_item_idx"] = idx
             rc = wintypes.RECT()
             user32.GetWindowRect(hwnd_lb, ctypes.byref(rc))
             width = rc.right - rc.left
             if x <= CHECKBOX_W:
-                toggle_item(idx)             # 左侧勾选框
+                toggle_item(idx)
                 return 0
             if x >= width - 22:
-                delete_item(idx)             # 右侧 ✕ 删除该行
+                delete_item(idx)
                 return 0
-        # 中间区域：交给原过程处理选中高亮
+            # 文本区：按下即准备拖拽，捕获鼠标使后续 MOUSEMOVE/UP 都发到本控件
+            G["item_drag"] = {"src": idx, "cur": idx,
+                              "start_y": y, "dragging": False}
+            user32.SetCapture(hwnd_lb)
+            return 0
+
+    if msg == WM_MOUSEMOVE and G.get("item_drag"):
+        d = G["item_drag"]
+        y = (lp >> 16) & 0xFFFF
+        if not d["dragging"] and abs(y - d["start_y"]) >= DRAG_THRESHOLD:
+            d["dragging"] = True
+        if d["dragging"]:
+            target = y // ITEM_H
+            # 保留首尾边界；列表底部之外的拖到末尾，顶部之外拖到开头
+            if target < 0:
+                target = 0
+            if target >= len(G["items"]):
+                target = len(G["items"]) - 1
+            if target != d["cur"]:
+                moved = G["items"].pop(d["cur"])
+                G["items"].insert(target, moved)
+                d["cur"] = target
+                G["clicked_item_idx"] = target
+                refresh_checklist()          # 相邻项实时让位重绘
+        return 0
+
+    if msg == WM_LBUTTONUP and G.get("item_drag"):
+        d = G["item_drag"]
+        if user32.GetCapture() == hwnd_lb:
+            user32.ReleaseCapture()
+        if d["dragging"]:
+            G["dirty"] = True
+            save_current()                   # 拖拽结束持久化新顺序
+        G["item_drag"] = None
+        refresh_checklist()                  # 清除高亮
+        return 0
+
     if G.get("checklist_old_proc"):
         return user32.CallWindowProcW(G["checklist_old_proc"], hwnd_lb, msg, wp, lp)
     return 0
@@ -896,9 +950,20 @@ def draw_checklist_item(dis_ptr):
     rc = dis.rcItem
     done = item["done"]
 
-    # 背景：已完成用浅灰，未完成用便签纸色
+    # 背景：拖拽中的项高亮，其余按完成状态着色
+    drag = G.get("item_drag")
+    is_dragging = bool(drag and drag["dragging"] and idx == drag["cur"])
     gdi32.SetBkMode(hdc, OPAQUE)
-    user32.FillRect(hdc, ctypes.byref(rc), G["hbr_done"] if done else G["hbr_paper"])
+    user32.FillRect(hdc, ctypes.byref(rc),
+                    G["hbr_drag"] if is_dragging else (G["hbr_done"] if done else G["hbr_paper"]))
+    if is_dragging:
+        # 高亮项上下边界画指示线，强调"将插入到这里"
+        old_pen = gdi32.SelectObject(hdc, G["hpen_drag"])
+        gdi32.MoveToEx(hdc, rc.left, rc.top, None)
+        gdi32.LineTo(hdc, rc.right, rc.top)
+        gdi32.MoveToEx(hdc, rc.left, rc.bottom - 1, None)
+        gdi32.LineTo(hdc, rc.right, rc.bottom - 1)
+        gdi32.SelectObject(hdc, old_pen)
 
     # 勾选框：GDI 原生绘制方框 + 对勾（不依赖字体字符，任何环境都可见）
     gdi32.SetBkMode(hdc, TRANSPARENT)
@@ -1211,6 +1276,8 @@ def wnd_proc(hwnd, msg, wp, lp):
         G["hpen_done"] = gdi32.CreatePen(PS_SOLID, 1, CLR_DONE_TEXT)
         G["hpen_box"] = gdi32.CreatePen(PS_SOLID, 1, CLR_CHECK_BOX)
         G["hpen_mark"] = gdi32.CreatePen(PS_SOLID, 2, CLR_CHECK_MARK)
+        G["hbr_drag"] = gdi32.CreateSolidBrush(CLR_DRAG_BG)
+        G["hpen_drag"] = gdi32.CreatePen(PS_SOLID, 2, CLR_DRAG_LINE)
         G["hfont"] = gdi32.CreateFontW(
             -APP["font_size"], 0, 0, 0, 400, 0, 0, 0,
             DEFAULT_CHARSET, 0, 0, DEFAULT_QUALITY, 0, APP["font_family"])
