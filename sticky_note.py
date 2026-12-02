@@ -296,6 +296,7 @@ _sig(user32.GetWindowTextLengthW, [HWND], ctypes.c_int)
 _sig(user32.GetDlgItem, [HWND, ctypes.c_int], HWND)
 _sig(user32.SetFocus, [HWND], HWND)
 _sig(user32.GetFocus, [], HWND)
+_sig(user32.GetKeyState, [ctypes.c_int], ctypes.c_short)
 _sig(user32.SetCapture, [HWND], HWND)
 _sig(user32.GetCapture, [], HWND)
 _sig(user32.ReleaseCapture, [], wintypes.BOOL)
@@ -385,6 +386,8 @@ CHECKBOX_W = LAYOUT["checkbox_width"]
 DONE_KEEP = LAYOUT["done_keep"]
 
 VK_RETURN, VK_ESCAPE = 0x0D, 0x1B
+VK_CONTROL, VK_Z = 0x11, 0x5A
+VK_N, VK_DELETE = 0x4E, 0x2E
 SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN = 76, 77
 SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN = 78, 79
 DRAG_THRESHOLD = LAYOUT["drag_threshold"]   # 超过该位移才算拖动
@@ -494,14 +497,45 @@ def write_note(name, content):
 
 
 # ---- 勾选清单数据格式：每行 "[ ] 文本" / "[x] 文本" ----
-def parse_items(text):
+# 完成时间戳单独存于 notes/done_ts.json（按 "便签名\t文本" 索引），
+# 保持便签正文纯文本可读，不受元数据污染。
+TS_FILE = os.path.join(NOTES_DIR, "done_ts.json")
+
+
+def load_ts_map():
+    try:
+        with open(TS_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_ts_map(m):
+    try:
+        tmp = TS_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(m, f, ensure_ascii=False)
+        os.replace(tmp, TS_FILE)
+    except OSError:
+        pass
+
+
+def ts_key(note_name, text):
+    return "%s\t%s" % (note_name, text)
+
+
+def parse_items(text, ts_map=None, note_name=""):
     """解析便签文本为条目列表。兼容老数据：无前缀的行视为未完成项。"""
     items = []
+    ts_map = ts_map or {}
     for line in text.splitlines():
         if not line.strip():
             continue
         if line.startswith("[x] "):
-            items.append({"text": line[4:], "done": True})
+            t = line[4:]
+            items.append({"text": t, "done": True,
+                          "done_ts": ts_map.get(ts_key(note_name, t), 0)})
         elif line.startswith("[ ] "):
             items.append({"text": line[4:], "done": False})
         else:
@@ -520,12 +554,15 @@ def serialize_items(items):
 
 
 def normalize_items(items):
-    """已完成区只保留最近 DONE_KEEP 条：超出则移除最旧的（列表最靠前的已完成项）"""
+    """已完成区只保留最近 DONE_KEEP 条：按 done_ts（真实完成时间）判断，
+    无时间戳的老数据用列表位置兜底（越靠后视为越新）。"""
     done_positions = [i for i, it in enumerate(items) if it["done"]]
     if len(done_positions) <= DONE_KEEP:
         return items
-    # 用索引而非 id() 判断，item 被复制/重建时同样可靠
-    keep_positions = set(done_positions[-DONE_KEEP:])
+    # 按 (时间戳, 原位置) 排序，取最新的 N 个位置；ts=0 的老数据靠位置兜底
+    ranked = sorted(done_positions,
+                    key=lambda i: (items[i].get("done_ts", 0), i))
+    keep_positions = set(ranked[-DONE_KEEP:])
     return [it for i, it in enumerate(items)
             if i not in done_positions or i in keep_positions]
 
@@ -610,6 +647,7 @@ G = {
     "clicked_item_idx": -1,               # 用户在勾选清单中实际点击的行索引
     # 清单项拖拽排序：{src, cur, start_y, dragging} 或 None
     "item_drag": None,
+    "undo_stack": [],                     # 删除撤销栈（最多 20 步）
     "notes": [], "current": None,
     "dirty": False, "topmost": True, "expanded": True,
     "renaming": False, "h_rename_edit": None, "old_proc": None,
@@ -636,6 +674,18 @@ def save_current():
         return
     G["items"] = normalize_items(G["items"])
     write_note(G["current"], serialize_items(G["items"]))
+    # 同步完成时间戳到 sidecar（清理已不存在条目的记录）
+    m = load_ts_map()
+    valid = set()
+    for it in G["items"]:
+        ts = it.get("done_ts", 0)
+        if it["done"] and ts:
+            k = ts_key(G["current"], it["text"])
+            m[k] = ts
+            valid.add(k)
+    for k in [k for k in m if k.startswith(G["current"] + "\t") and k not in valid]:
+        del m[k]
+    save_ts_map(m)
     G["dirty"] = False
     update_status()
 
@@ -682,6 +732,10 @@ def toggle_item(index):
         return
     item = G["items"][index]
     item["done"] = not item["done"]
+    if item["done"]:
+        item["done_ts"] = time.time()       # 记录真实完成时刻
+    else:
+        item.pop("done_ts", None)
     G["items"].pop(index)
     if item["done"]:
         G["items"].append(item)             # 勾选：移到最下方（最新完成）
@@ -690,10 +744,36 @@ def toggle_item(index):
     _commit_items()
 
 
+def push_undo(action):
+    """记录一次可撤销操作（action 为可调用对象）"""
+    stack = G["undo_stack"]
+    stack.append(action)
+    if len(stack) > 20:
+        stack.pop(0)
+
+
+def undo_last():
+    """撤销最近一次删除，返回是否成功"""
+    if not G["undo_stack"]:
+        return False
+    action = G["undo_stack"].pop()
+    action()
+    return True
+
+
 def delete_item(index):
     """删除清单中指定索引的事项行，其余行保持原样（顺序不变）"""
     if index < 0 or index >= len(G["items"]):
         return
+    removed = dict(G["items"][index])
+    note_name = G["current"]
+    def restore(it=removed, pos=index, name=note_name):
+        if name != G["current"] or not name:
+            return
+        if 0 <= pos <= len(G["items"]):
+            G["items"].insert(pos, it)
+            _commit_items()
+    push_undo(restore)
     G["items"].pop(index)
     G["clicked_item_idx"] = -1
     _commit_items()
@@ -734,7 +814,7 @@ def select_note(index):
         save_current()
     G["current"] = G["notes"][index]
     G["clicked_note_idx"] = index   # 保持"当前目标项"与选中项一致
-    G["items"] = parse_items(read_note(G["current"]))
+    G["items"] = parse_items(read_note(G["current"]), load_ts_map(), G["current"])
     refresh_checklist()
     user32.SetWindowTextW(G["h_title"], strip_ext(G["current"]))
     G["dirty"] = False
@@ -781,10 +861,30 @@ def delete_note():
     # 若待删项就是当前正在编辑的便签，先清 dirty 避免误保存回已删文件
     if target == G["current"]:
         G["dirty"] = False
+    saved_content = read_note(target)          # 备份内容供撤销恢复
+    ts_snapshot = {k: v for k, v in load_ts_map().items()
+                   if k.startswith(target + "\t")}
+    def restore_note(name=target, content=saved_content, tss=ts_snapshot, pos=idx):
+        if name in G["notes"]:                # 同名便签已存在则不覆盖
+            return
+        write_note(name, content)
+        if tss:
+            m = load_ts_map()
+            m.update(tss)
+            save_ts_map(m)
+        refresh_list(name)
+        if name in G["notes"]:
+            select_note(G["notes"].index(name))
+    push_undo(restore_note)
     try:
         os.remove(note_path(target))
     except OSError:
         pass
+    # 清理该便签的完成时间戳记录
+    m = load_ts_map()
+    prefix = target + "\t"
+    if any(k.startswith(prefix) for k in m):
+        save_ts_map({k: v for k, v in m.items() if not k.startswith(prefix)})
     # 刷新列表后选中原位置的相邻项（下一项，没有则上一项）
     G["current"] = None
     G["dirty"] = False
@@ -861,7 +961,7 @@ def _enter_add():
 
 @WNDPROC
 def input_proc(hwnd_input, msg, wp, lp):
-    """输入框：回车添加新事项"""
+    """输入框：回车添加新事项；空输入时 Ctrl+Z 撤销删除"""
     if msg == WM_KEYDOWN and wp == VK_RETURN:
         _enter_add()
         return 0
@@ -869,6 +969,15 @@ def input_proc(hwnd_input, msg, wp, lp):
     if msg == WM_CHAR and wp == VK_RETURN:
         _enter_add()
         return 0
+    if msg == WM_KEYDOWN and wp == VK_Z:
+        ctrl = (user32.GetKeyState(VK_CONTROL) & 0x8000) != 0
+        if ctrl and not get_text(hwnd_input):
+            if undo_last():
+                return 0
+    if msg == WM_KEYDOWN and wp == VK_N:
+        if (user32.GetKeyState(VK_CONTROL) & 0x8000) != 0:
+            new_note()
+            return 0
     if G.get("input_old_proc"):
         return user32.CallWindowProcW(G["input_old_proc"], hwnd_input, msg, wp, lp)
     return 0
@@ -891,7 +1000,17 @@ def checklist_proc(hwnd_lb, msg, wp, lp):
        - 左侧勾选框 → 切换完成状态
        - 右侧 ✕     → 删除该行
        - 文本区拖动 → 实时排序（相邻项让位），松开后保存
+       - Ctrl+Z     → 撤销最近一次删除
     """
+    if msg == WM_KEYDOWN and wp == VK_Z:
+        if (user32.GetKeyState(VK_CONTROL) & 0x8000) != 0:
+            if undo_last():
+                return 0
+    if msg == WM_KEYDOWN and wp == VK_DELETE:
+        ci = G.get("clicked_item_idx", -1)
+        if 0 <= ci < len(G["items"]):
+            delete_item(ci)
+            return 0
     if msg == WM_LBUTTONDOWN:
         x = lp & 0xFFFF
         y = (lp >> 16) & 0xFFFF
@@ -919,8 +1038,23 @@ def checklist_proc(hwnd_lb, msg, wp, lp):
         if not d["dragging"] and abs(y - d["start_y"]) >= DRAG_THRESHOLD:
             d["dragging"] = True
         if d["dragging"]:
+            rc = wintypes.RECT()
+            user32.GetWindowRect(hwnd_lb, ctypes.byref(rc))
+            h_px = rc.bottom - rc.top
             top = send(hwnd_lb, LB_GETTOPINDEX, 0, 0)
-            target = (top if top >= 0 else 0) + y // ITEM_H
+            if top < 0:
+                top = 0
+            # 拖到上/下边缘一个行高内 → 自动滚动一行
+            edge = ITEM_H
+            if y < edge and top > 0:
+                top -= 1
+                send(hwnd_lb, LB_SETTOPINDEX, top, 0)
+            elif y > h_px - edge:
+                max_top = max(0, len(G["items"]) - h_px // ITEM_H)
+                if top < max_top:
+                    top += 1
+                    send(hwnd_lb, LB_SETTOPINDEX, top, 0)
+            target = top + y // ITEM_H
             # 保留首尾边界；列表底部之外的拖到末尾，顶部之外拖到开头
             if target < 0:
                 target = 0
@@ -931,7 +1065,7 @@ def checklist_proc(hwnd_lb, msg, wp, lp):
                 G["items"].insert(target, moved)
                 d["cur"] = target
                 G["clicked_item_idx"] = target
-                refresh_checklist()          # 相邻项实时让位重绘
+                refresh_checklist()          # 相邻项实时让位重绘（内部保留滚动位置）
         return 0
 
     if msg == WM_LBUTTONUP and G.get("item_drag"):
@@ -948,6 +1082,36 @@ def checklist_proc(hwnd_lb, msg, wp, lp):
     if G.get("checklist_old_proc"):
         return user32.CallWindowProcW(G["checklist_old_proc"], hwnd_lb, msg, wp, lp)
     return 0
+
+
+def _fit_text(hdc, text, max_w):
+    """量宽截断文本并加省略号，避免溢出到 ✕ 区域"""
+    sz = wintypes.SIZE()
+    buf = ctypes.create_unicode_buffer(text)
+    if gdi32.GetTextExtentPoint32W(hdc, buf, len(text), ctypes.byref(sz)) and sz.cx <= max_w:
+        return text, sz
+    ellipsis = "…"
+    eb = ctypes.create_unicode_buffer(ellipsis)
+    ew = wintypes.SIZE()
+    gdi32.GetTextExtentPoint32W(hdc, eb, 1, ctypes.byref(ew))
+    limit = max_w - ew.cx
+    if limit <= 0:
+        return "", ew
+    # 逐字符累加宽度（清单文本通常不长，线性足够）
+    used = 0
+    cut = 0
+    for ch in text:
+        cb = ctypes.create_unicode_buffer(ch)
+        cs = wintypes.SIZE()
+        gdi32.GetTextExtentPoint32W(hdc, cb, 1, ctypes.byref(cs))
+        if used + cs.cx > limit:
+            break
+        used += cs.cx
+        cut += 1
+    result = text[:cut] + ellipsis
+    rb = ctypes.create_unicode_buffer(result)
+    gdi32.GetTextExtentPoint32W(hdc, rb, len(result), ctypes.byref(sz))
+    return result, sz
 
 
 def draw_checklist_item(dis_ptr):
@@ -998,14 +1162,13 @@ def draw_checklist_item(dis_ptr):
     gdi32.SetBkMode(hdc, TRANSPARENT)
     gdi32.SetTextColor(hdc, CLR_DONE_TEXT if done else CLR_TEXT_DARK)
     gdi32.SelectObject(hdc, G["hfont"])
-    text = item["text"]
     tx = rc.left + CHECKBOX_W
     ty = rc.top + 3
+    max_w = max(10, (rc.right - 22) - tx)   # 右侧 ✕ 区留白
+    text, sz = _fit_text(hdc, item["text"], max_w)
     gdi32.TextOutW(hdc, tx, ty, text, len(text))
     if done:
-        # 画删除线
-        sz = wintypes.SIZE()
-        gdi32.GetTextExtentPoint32W(hdc, text, len(text), ctypes.byref(sz))
+        # 画删除线（按截断后宽度）
         old = gdi32.SelectObject(hdc, G.get("hpen_done")) if G.get("hpen_done") else None
         gdi32.MoveToEx(hdc, tx, ty + sz.cy // 2, None)
         gdi32.LineTo(hdc, tx + sz.cx, ty + sz.cy // 2)
